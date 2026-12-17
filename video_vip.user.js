@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name              全网VIP视频免费解析去广告【最新3.2】
 // @namespace         video_vip
-// @version           3.2.9.8
+// @version           3.2.9.9
 // @description       全网VIP视频免费破解去广告，支持爱奇艺、腾讯、优酷、芒果、哔哩哔哩等主流视频网站VIP视频解析，适配桌面端和移动端【脚本长期维护更新，完全免费，无广告，仅限学习交流！】
 // @license           GPL-3.0 License
 // @icon              https://cdn.jsdmirror.com/gh/88lin/picx-images-hosting@master/favicon.67xwxgc03y.svg
@@ -333,37 +333,144 @@ const superVip = (function () {
         ]
     };
 
-    // ===== 全屏自动隐藏浮窗（v3.2.9.1 本地补丁）=====
-    // 背景：腾讯视频的两种全屏都盖不住浮窗——
-    //   1) 真全屏是对根元素 <html> 调 requestFullscreen，整棵文档仍会渲染，浮窗照常置顶；
-    //   2) 「网页全屏」是 CSS 伪全屏（.thumbplayer-fake-fullscreen，z-index 仅 9999），浮窗压在其上。
-    // 策略：检测到这两种状态时把浮窗临时透明化并禁用交互，退出后恢复原状。
+    // ===== 全屏自动隐藏浮窗（v3.2.9.1 本地补丁，v3.2.9.9 扩展）=====
+    // 背景：多种全屏都盖不住浮窗——
+    //   1) 根元素真全屏（腾讯视频）：对 <html> 调 requestFullscreen，整棵文档仍渲染，浮窗照常置顶；
+    //   2) 内嵌解析 iframe 全屏：iframe 带 allowfullscreen 时，顶层 document.fullscreenElement
+    //      就是该 iframe 元素（≠ documentElement），旧条件漏判 → 浮窗压在全屏画面上；
+    //   3) 站点把播放器容器全屏：同理 fullscreenElement 是容器元素；
+    //   4) 「网页全屏」是 CSS 伪全屏（.thumbplayer-fake-fullscreen，z-index 仅 9999），浮窗压在其上。
+    // 策略：只要处于任意全屏状态（或伪全屏），就把浮窗临时透明化并禁用交互，退出后恢复原状。
     function startFullscreenFloatGuard() {
-        const shouldHide = () =>
-            // 1) 根元素真全屏：全屏的是整个文档，浮窗会叠在全屏画面上（其他站点若也这么做，同样会被此条覆盖）
-            document.fullscreenElement === document.documentElement ||
-            // 2) 腾讯视频 CSS 伪全屏（网页全屏）：不触发 fullscreenchange，只能靠轮询捕获
-            !!document.querySelector('.thumbplayer-fake-fullscreen');
+        const fsElement = () =>
+            document.fullscreenElement || document.webkitFullscreenElement || document.msFullscreenElement || null;
+        const shouldHide = () => {
+            // 任意元素真全屏都算：根元素 / 播放器容器 / 内嵌解析 iframe
+            if (fsElement()) return true;
+            // 腾讯视频 CSS 伪全屏（网页全屏）：不触发 fullscreenchange，只能靠轮询捕获
+            if (document.querySelector('.thumbplayer-fake-fullscreen')) return true;
+            return false;
+        };
         const sync = () => {
+            const hide = shouldHide();
             // vipBoxId 为 vip_jx_box+随机数，且脚本重跑可能产生重复 id 的旧节点，统一按前缀收集
-            const boxes = document.querySelectorAll('div[id^="vip_jx_box"]');
-            if (!boxes.length) return;
-            if (shouldHide()) {
-                boxes.forEach((box) => {
+            document.querySelectorAll('div[id^="vip_jx_box"]').forEach((box) => {
+                if (hide) {
                     box.style.setProperty('opacity', '0', 'important');
                     box.style.setProperty('pointer-events', 'none', 'important');
-                });
-            } else {
-                // 恢复：直接移除内联覆盖，回落到样式表默认的 opacity:1 / pointer-events:auto
-                boxes.forEach((box) => {
+                } else {
                     box.style.removeProperty('opacity');
                     box.style.removeProperty('pointer-events');
-                });
-            }
+                }
+            });
+            // 内嵌全屏按钮同理：全屏时不遮挡播放器控制栏
+            document.querySelectorAll('.wsyzy-fs-btn').forEach((btn) => {
+                if (hide) {
+                    btn.style.setProperty('opacity', '0', 'important');
+                    btn.style.setProperty('pointer-events', 'none', 'important');
+                } else {
+                    btn.style.removeProperty('opacity');
+                    btn.style.removeProperty('pointer-events');
+                }
+            });
         };
-        document.addEventListener('fullscreenchange', sync); // 真全屏进入/退出即时响应
+        // 真全屏进入/退出即时响应（含 webkit/ms 前缀，覆盖旧版 Safari/Edge）
+        document.addEventListener('fullscreenchange', sync);
+        document.addEventListener('webkitfullscreenchange', sync);
+        document.addEventListener('MSFullscreenChange', sync);
         setInterval(sync, 300); // 伪全屏轮询兜底：一次类名查询开销极低
         sync();
+    }
+
+    // v3.2.9.9 内嵌全屏修复：部分解析站的「全屏」只是 iframe 内部网页全屏
+    // （跨域 iframe 里 requestFullscreen 被 Permissions Policy 拦截 / 根本不发起），
+    // 画面永远停在容器大小。父页面持有 iframe 元素，可以直接对它 requestFullscreen，
+    // 不受 iframe 内部策略限制；被拒绝时退化为 wrapper 铺满视口的伪全屏。
+    function mountFullscreenBtn(wrapper, getFrame) {
+        if (!wrapper || wrapper.__fsBtn) return;
+        const btn = document.createElement('div');
+        btn.className = 'wsyzy-fs-btn';
+        btn.textContent = '⛶ 全屏';
+        applyInlineStyles(btn, {
+            position: 'absolute', top: '10px', right: '10px',
+            zIndex: '2147483646', padding: '6px 12px',
+            borderRadius: '999px', background: 'rgba(0,0,0,.55)',
+            color: '#fff', fontSize: '12px', cursor: 'pointer',
+            userSelect: 'none', opacity: '0', transition: 'opacity .2s',
+            border: '1px solid rgba(255,255,255,.25)', lineHeight: '1.4'
+        });
+        // 悬停播放器区域才显示，不挡画面
+        wrapper.addEventListener('mouseenter', () => { btn.style.opacity = '1'; });
+        wrapper.addEventListener('mouseleave', () => { btn.style.opacity = '0'; });
+        btn.addEventListener('mouseenter', () => { btn.style.opacity = '1'; });
+
+        let savedStyles = null; // 伪全屏前的 wrapper 内联样式，退出时恢复
+
+        const enterFakeFs = () => {
+            savedStyles = {
+                position: wrapper.style.position,
+                inset: wrapper.style.inset,
+                top: wrapper.style.top,
+                left: wrapper.style.left,
+                width: wrapper.style.width,
+                height: wrapper.style.height,
+                minHeight: wrapper.style.minHeight,
+                zIndex: wrapper.style.zIndex,
+                aspectRatio: wrapper.style.aspectRatio
+            };
+            applyInlineStyles(wrapper, {
+                position: 'fixed', inset: '0', top: '0', left: '0',
+                width: '100vw', height: '100vh', minHeight: '0',
+                aspectRatio: 'auto', zIndex: '2147483646'
+            });
+        };
+        const exitFakeFs = () => {
+            if (!savedStyles) return;
+            Object.keys(savedStyles).forEach((k) => {
+                if (savedStyles[k]) wrapper.style[k] = savedStyles[k];
+                else wrapper.style.removeProperty(k);
+            });
+            savedStyles = null;
+        };
+
+        btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            ev.preventDefault();
+            const frame = getFrame && getFrame();
+            const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+            if (fsEl) {
+                // 已在全屏 → 退出（真全屏或伪全屏）
+                try {
+                    if (document.exitFullscreen) document.exitFullscreen();
+                    else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+                } catch (e) {}
+                exitFakeFs();
+                return;
+            }
+            // 优先：对 iframe 元素发起真全屏（用户手势内，父页面有权调用）
+            if (frame) {
+                try {
+                    const p = frame.requestFullscreen
+                        ? frame.requestFullscreen()
+                        : (frame.webkitRequestFullscreen ? frame.webkitRequestFullscreen() : null);
+                    if (p && typeof p.catch === 'function') p.catch(() => enterFakeFs());
+                    return;
+                } catch (e) { /* 落到伪全屏 */ }
+            }
+            enterFakeFs();
+        });
+
+        // 真全屏退出后若是我们发起的伪全屏遗留，一并恢复
+        document.addEventListener('fullscreenchange', () => {
+            const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+            if (!fsEl) exitFakeFs();
+            // 全屏中隐藏按钮，避免挡住播放器自带控制栏
+            const on = !!fsEl && (fsEl === wrapper || wrapper.contains(fsEl) || fsEl.contains(wrapper));
+            btn.style.display = on ? 'none' : '';
+        });
+
+        wrapper.appendChild(btn);
+        wrapper.__fsBtn = btn;
     }
 
     function buildPlayerFrameLayout({isMobile, containerRect = {}, containerStyle = {}, viewportHeight = 0}) {
@@ -892,6 +999,11 @@ const superVip = (function () {
                     wrapper.appendChild(epBar);
                     wrapper.appendChild(placeholder);
                     container.appendChild(wrapper);
+                    // v3.2.9.9 内嵌全屏修复：直连模式的 iframe 也可能全屏失败
+                    mountFullscreenBtn(wrapper, () => {
+                        const f = wrapper.querySelector('iframe');
+                        return (f && document.contains(f)) ? f : iframe;
+                    });
 
                     resolve({
                         iframe, epBar, wrapper, container,
@@ -1138,6 +1250,11 @@ const superVip = (function () {
                 _CONFIG_.wsyzyNextHook = () => {
                     if (_aborted || !document.contains(ui.iframe)) return;
                     if (!GM_getValue(_CONFIG_.autoNextKey, null)) return;
+                    // 防抖（v3.2.9.9）：播放器页的 ended 与「暂停收尾」兜底可能各发一次，
+                    // 且切换后新 iframe 加载初期的 pause 也可能误判 → 3 秒内只切一次
+                    const now = Date.now();
+                    if (now - (_CONFIG_.wsyzyNextAt || 0) < 3000) return;
+                    _CONFIG_.wsyzyNextAt = now;
                     const next = idx + 1;
                     if (next >= eps.length) {
                         toast('已是最后一集，自动连播结束', false);
@@ -1913,6 +2030,11 @@ const superVip = (function () {
 
                         iframeWrapper.appendChild(iframe);
                         container.appendChild(iframeWrapper);
+                        // v3.2.9.9 内嵌全屏修复：部分解析站 iframe 内全屏被策略拦截
+                        mountFullscreenBtn(iframeWrapper, () => {
+                            const f = iframeWrapper.querySelector('iframe');
+                            return (f && document.contains(f)) ? f : iframe;
+                        });
                         this.startPending(videoObj.name, iframe);
                         console.log('[解析接口] 嵌入解析源:', videoObj.name, url);
                         iframe.addEventListener('load', () => console.log('[解析接口] iframe 已加载:', videoObj.name));
@@ -2489,15 +2611,34 @@ function startPlayerShot() {
     // 播放器页不是视频站，主流程 start() 不在此运行
     if (location.host === 'wsyzy.vip' && /^\/m3u8\//.test(location.pathname)) {
         let boundVideo = null;
+        let lastNotify = 0;
         const onEnded = () => {
+            // 防抖：ended 与「暂停收尾」兜底可能对同一次播放结束各触发一次
+            const now = Date.now();
+            if (now - lastNotify < 3000) return;
+            lastNotify = now;
             try {
                 window.parent.postMessage({src: 'vv_m3u8_player', type: 'ended'}, '*');
                 console.log('[无损云连播] 本集播放结束，已通知父页面');
             } catch (e) {
             }
         };
-        // 逐层找 video（跨域子 iframe 的 document 访问会抛错，静默跳过）；
-        // 播放器可能重建 video 元素，轮询比对引用并换绑
+        // 关键修复（v3.2.9.9）：ended 不冒泡，且播放器换集后会重建 video 元素，
+        // 只靠「轮询找到 video 再绑 ended」会漏掉替换瞬间的结束事件。
+        // 用 document 捕获阶段监听，可收到任意 video（含后续新建）的 ended。
+        document.addEventListener('ended', onEnded, true);
+        // 兜底：部分播放器（DPlayer 等）播完是 pause() 而非 ended，
+        // 检测「暂停且距结尾 <0.6s」视为本集结束。
+        document.addEventListener('pause', (ev) => {
+            const v = ev.target;
+            if (!v || v.tagName !== 'VIDEO') return;
+            if (!isFinite(v.duration) || v.duration <= 0) return;
+            if (v.duration - v.currentTime > 0.6) return;
+            if (v.currentTime < 1) return; // 刚加载就暂停不算
+            onEnded();
+        }, true);
+        // 兜底轮询：跨域子 iframe 里的 video 收不到 document 事件，
+        // 只能逐层探测并直接绑 ended（同域时 document 捕获已覆盖，这里靠防抖去重）。
         const findVideo = (win, depth) => {
             try {
                 const v = win.document.querySelector('video');
@@ -2515,12 +2656,17 @@ function startPlayerShot() {
         setInterval(() => {
             const v = findVideo(window, 2);
             if (v && v !== boundVideo) {
-                if (boundVideo) boundVideo.removeEventListener('ended', onEnded);
+                if (boundVideo) {
+                    try { boundVideo.removeEventListener('ended', onEnded); } catch (e) {}
+                }
                 boundVideo = v;
-                v.addEventListener('ended', onEnded);
+                try { v.addEventListener('ended', onEnded); } catch (e) {}
                 console.log('[无损云连播] 已监听播放器 ended 事件');
             }
         }, 1000);
+        // 无损云播放器同样装清屏截图（v3.2.9.9）：此前这里直接 return，
+        // 截图模块永远走不到；wsyzy 播放页本身也是裸播放器页，理应可用。
+        startPlayerShot();
         return;
     }
 
