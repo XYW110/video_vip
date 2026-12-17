@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name              全网VIP视频免费解析去广告【最新3.2】
 // @namespace         video_vip
-// @version           3.2.9.6
+// @version           3.2.9.7
 // @description       全网VIP视频免费破解去广告，支持爱奇艺、腾讯、优酷、芒果、哔哩哔哩等主流视频网站VIP视频解析，适配桌面端和移动端【脚本长期维护更新，完全免费，无广告，仅限学习交流！】
 // @license           GPL-3.0 License
 // @icon              https://cdn.jsdmirror.com/gh/88lin/picx-images-hosting@master/favicon.67xwxgc03y.svg
@@ -41,6 +41,8 @@
 // @include           *://m.bilibili.com/anime/*
 // @include           *://m.bilibili.com/video/*
 // @include           *://m.bilibili.com/bangumi/play/*
+// 无损云播放器 iframe（v3.2.9.7 自动连播）：脚本需注入播放器页广播 ended 事件
+// @include           *://wsyzy.vip/m3u8/*
 // @require           https://cdn.jsdmirror.com/npm/jquery@3.7.1/dist/jquery.min.js
 // @connect           wsyzy.cc
 // @connect           api.wsyzy.net
@@ -240,6 +242,10 @@ const superVip = (function () {
         flag: "flag_vip",
         autoPlayerKey: "auto_player_key" + window.location.host,
         autoPlayerVal: "auto_player_value_" + window.location.host,
+        // 自动连播开关（v3.2.9.7）：无损云直连内嵌模式下，本集播完自动切下一集
+        autoNextKey: "auto_next_key" + window.location.host,
+        // 当前生效的连播 hook：play() 成功挂载选集后注册，abort() 时清除
+        wsyzyNextHook: null,
         directMode: false,
         manualPicked: false,
         // 当前解析接管状态（v3.2.9.4）：null=未接管 / 'direct'=无损云直连 / 'iframe'=接口内嵌
@@ -879,6 +885,17 @@ const superVip = (function () {
         function mountEpBar(epBar, wrapper, load, eps, curIdx) {
             epBar.innerHTML = '';
             let current = curIdx;
+            // 高亮指定集（自动连播切集时由外部经 setIndex 同步，与手动点击样式一致）
+            const mark = (i) => {
+                current = i;
+                [...epBar.children].forEach((c, ci) => {
+                    const on = ci === i;
+                    c.style.color = on ? '#ffffff' : '#cbd5e1';
+                    c.style.background = on ? '#7c3aed' : 'rgba(148,163,184,.08)';
+                    c.style.borderColor = on ? '#a78bfa' : 'rgba(148,163,184,.2)';
+                    c.style.boxShadow = on ? '0 2px 6px rgba(109,40,217,.4)' : 'none';
+                });
+            };
             eps.forEach((ep, idx) => {
                 const btn = document.createElement('span');
                 btn.textContent = ep.name || ('第' + (idx + 1) + '集');
@@ -900,14 +917,8 @@ const superVip = (function () {
                 });
                 btn.addEventListener('click', (ev) => {
                     ev.stopPropagation();
-                    load(ep);
-                    [...epBar.children].forEach(c => {
-                        c.style.background = 'rgba(148,163,184,.08)'; c.style.color = '#cbd5e1';
-                        c.style.borderColor = 'rgba(148,163,184,.2)'; c.style.boxShadow = 'none';
-                    });
-                    btn.style.background = '#7c3aed'; btn.style.color = '#ffffff';
-                    btn.style.borderColor = '#a78bfa'; btn.style.boxShadow = '0 2px 6px rgba(109,40,217,.4)';
-                    current = idx;
+                    mark(idx);
+                    load(ep, idx);
                 });
                 epBar.appendChild(btn);
             });
@@ -943,6 +954,7 @@ const superVip = (function () {
                 });
                 wrapper.appendChild(tab);
             }
+            return { setIndex: mark };
         }
 
         function toast(msg, autoHide) {
@@ -984,6 +996,7 @@ const superVip = (function () {
         function abort() {
             _aborted = true;
             if (_retryTimer) { clearTimeout(_retryTimer); _retryTimer = null; }
+            _CONFIG_.wsyzyNextHook = null; // 退出直连模式即失效，防旧 hook 响应迟到的 ended 广播
             stopAdSoundSuppressor();
             if (_CONFIG_.cleanupTimer) { clearInterval(_CONFIG_.cleanupTimer); _CONFIG_.cleanupTimer = null; }
         }
@@ -1074,6 +1087,7 @@ const superVip = (function () {
                 if (_aborted) throw new Error('已取消');
                 if (!eps.length) throw new Error('未取到播放地址，请切换其他解析源');
 
+                // idx 兼作"当前集"下标：手动切集/自动连播都会经 load(ep, i) 更新
                 let idx = 0;
                 const num = curEpNum();
                 if (num > 0) {
@@ -1085,15 +1099,33 @@ const superVip = (function () {
                 }
                 toast(`共${eps.length}集，正在加载播放器...`, false);
 
-                const load = (ep) => { if (!_aborted) ui.iframe.src = PLAYER + encodeURIComponent(ep.url); };
+                const load = (ep, i) => {
+                    if (_aborted) return;
+                    if (typeof i === 'number') idx = i;
+                    ui.iframe.src = PLAYER + encodeURIComponent(ep.url);
+                };
                 load(eps[idx]);
                 ui.hidePlaceholder();
-                mountEpBar(ui.epBar, ui.wrapper, load, eps, idx);
+                const epCtl = mountEpBar(ui.epBar, ui.wrapper, load, eps, idx);
                 console.log(`[无损云直连] 解析成功: 「${title}」→「${hit.name}」共${eps.length}集，当前第${idx + 1}集`);
                 parseStats.record(parseStats.directName(), true);
                 toast(_CONFIG_.isMobile
                     ? '✓ 无损云播放中（点右上角「☰ 选集」可换集）'
                     : '✓ 无损云播放中（鼠标移到播放器右侧可换集）');
+                // 自动连播（v3.2.9.7）：hook 由底部的 message 监听在收到播放器
+                // ended 广播时调用；开关状态在触发时现读，改开关无需刷新
+                _CONFIG_.wsyzyNextHook = () => {
+                    if (_aborted || !document.contains(ui.iframe)) return;
+                    if (!GM_getValue(_CONFIG_.autoNextKey, null)) return;
+                    const next = idx + 1;
+                    if (next >= eps.length) {
+                        toast('已是最后一集，自动连播结束', false);
+                        return;
+                    }
+                    toast(`本集播完，自动连播「${eps[next].name || '第' + (next + 1) + '集'}」...`, false);
+                    load(eps[next], next);
+                    epCtl.setIndex(next);
+                };
             } catch (e) {
                 if (_aborted && !_takeoverTimeout) {
                     console.log('[无损云直连] 流程已取消');
@@ -1140,6 +1172,16 @@ const superVip = (function () {
                 _restarting = false;
             }
         }
+
+        // 自动连播（v3.2.9.7）：无损云播放器是 wsyzy.vip 跨域 iframe，父页面读不到
+        // 其内部 video 状态 —— 由注入播放器页的本脚本（见头部 @include）在 ended 时
+        // postMessage 广播；这里校验来源后交给 play() 注册的 hook 执行切集
+        window.addEventListener('message', (ev) => {
+            if (ev.origin !== 'https://wsyzy.vip') return;
+            const d = ev.data;
+            if (!d || d.src !== 'vv_m3u8_player' || d.type !== 'ended') return;
+            if (typeof _CONFIG_.wsyzyNextHook === 'function') _CONFIG_.wsyzyNextHook();
+        });
 
         return { play, stop: abort, restart, busy: () => _running };
     })();
@@ -1301,9 +1343,9 @@ const superVip = (function () {
                     filter: brightness(1.12);
                     box-shadow: 0 8px 26px rgba(109, 40, 217, .55), inset 0 1px 0 rgba(255, 255, 255, .25);
                 }
-                /* 自动解析开关：状态化配色 */
-                #${_CONFIG_.vipBoxId} #vip_auto { font-size: 12px; color: #94a3b8; }
-                #${_CONFIG_.vipBoxId} #vip_auto.on {
+                /* 自动解析/自动连播开关：状态化配色 */
+                #${_CONFIG_.vipBoxId} #vip_auto, #${_CONFIG_.vipBoxId} #vip_next { font-size: 12px; color: #94a3b8; }
+                #${_CONFIG_.vipBoxId} #vip_auto.on, #${_CONFIG_.vipBoxId} #vip_next.on {
                     color: #c4b5fd; border-color: rgba(139, 92, 246, .5); background: rgba(76, 29, 149, .6);
                     box-shadow: 0 4px 14px rgba(109, 40, 217, .35), inset 0 1px 0 rgba(255, 255, 255, .12);
                 }
@@ -1444,6 +1486,7 @@ const superVip = (function () {
             });
 
             let autoPlay = !!GM_getValue(_CONFIG_.autoPlayerKey, null) ? "开" : "关";
+            let autoNext = !!GM_getValue(_CONFIG_.autoNextKey, null) ? "开" : "关";
 
             $(container).append(`
                 <div id="${_CONFIG_.vipBoxId}">
@@ -1484,6 +1527,7 @@ const superVip = (function () {
                         </div>
                     </div>
                     <div class="img_box${autoPlay === "开" ? " on" : ""}" id="vip_auto" title="自动解析开关。若自动解析失败，请手动选择其它接口尝试！">${autoPlay}</div>
+                    <div class="img_box${autoNext === "开" ? " on" : ""}" id="vip_next" title="自动连播开关：当前集播完后自动播放下一集（无损云直连内嵌播放时生效）">${autoNext}</div>
                     <div class="img_box" id="vip_reload" title="刷新当前解析画面"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg></div>
                 </div>`);
             parseStats.refreshMarks(); // 面板初次渲染即同步历史降级标记
@@ -1709,6 +1753,15 @@ const superVip = (function () {
                 setTimeout(function () {
                     window.location.reload();
                 }, 200);
+            });
+            // 自动连播开关（v3.2.9.7）：即时生效，无需刷新 —— hook 触发时才读开关状态
+            vipBox.find("#vip_next").on("click", function () {
+                const on = !!GM_getValue(_CONFIG_.autoNextKey, null);
+                GM_setValue(_CONFIG_.autoNextKey, on ? null : "true");
+                $(this).html(on ? "关" : "开").toggleClass("on", !on);
+                $(this).attr("title", on
+                    ? "自动连播开关：当前集播完后自动播放下一集（无损云直连内嵌播放时生效）"
+                    : "自动连播已开启：当前集播完后自动播放下一集（无损云直连内嵌播放时生效）");
             });
 
             if (!!GM_getValue(_CONFIG_.autoPlayerKey, null)) {
@@ -1993,5 +2046,44 @@ const superVip = (function () {
 })();
 
 (function () {
+    // 自动连播（v3.2.9.7）：无损云播放器页（wsyzy.vip/m3u8）走独立分支 ——
+    // 持续定位页内 video（含同源子 iframe），ended 时 postMessage 通知父页面切集。
+    // 播放器页不是视频站，主流程 start() 不在此运行
+    if (location.host === 'wsyzy.vip' && /^\/m3u8\//.test(location.pathname)) {
+        let boundVideo = null;
+        const onEnded = () => {
+            try {
+                window.parent.postMessage({src: 'vv_m3u8_player', type: 'ended'}, '*');
+                console.log('[无损云连播] 本集播放结束，已通知父页面');
+            } catch (e) {
+            }
+        };
+        // 逐层找 video（跨域子 iframe 的 document 访问会抛错，静默跳过）；
+        // 播放器可能重建 video 元素，轮询比对引用并换绑
+        const findVideo = (win, depth) => {
+            try {
+                const v = win.document.querySelector('video');
+                if (v) return v;
+                if (depth > 0) {
+                    for (const f of win.document.querySelectorAll('iframe')) {
+                        const r = findVideo(f.contentWindow, depth - 1);
+                        if (r) return r;
+                    }
+                }
+            } catch (e) {
+            }
+            return null;
+        };
+        setInterval(() => {
+            const v = findVideo(window, 2);
+            if (v && v !== boundVideo) {
+                if (boundVideo) boundVideo.removeEventListener('ended', onEnded);
+                boundVideo = v;
+                v.addEventListener('ended', onEnded);
+                console.log('[无损云连播] 已监听播放器 ended 事件');
+            }
+        }, 1000);
+        return;
+    }
     superVip.start();
 })();
