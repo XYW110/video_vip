@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name              全网VIP视频免费解析去广告【最新3.2】
 // @namespace         video_vip
-// @version           3.2.9.7
+// @version           3.2.9.8
 // @description       全网VIP视频免费破解去广告，支持爱奇艺、腾讯、优酷、芒果、哔哩哔哩等主流视频网站VIP视频解析，适配桌面端和移动端【脚本长期维护更新，完全免费，无广告，仅限学习交流！】
 // @license           GPL-3.0 License
 // @icon              https://cdn.jsdmirror.com/gh/88lin/picx-images-hosting@master/favicon.67xwxgc03y.svg
@@ -43,6 +43,27 @@
 // @include           *://m.bilibili.com/bangumi/play/*
 // 无损云播放器 iframe（v3.2.9.7 自动连播）：脚本需注入播放器页广播 ended 事件
 // @include           *://wsyzy.vip/m3u8/*
+// ===== 清屏截图（v3.2.9.8）：解析播放器页通用注入 =====
+// 解析站都在跨域 iframe 里播放，父页面拿不到 video 元素，脚本必须注入播放器页本身。
+// 下列域名覆盖当前全部解析源；新增解析源时在这里补一条即可。
+// TXNQ（bfq.txnp.cn/player 会 302 跳到 art.txnp.cn/?url=...）
+// @include           *://art.txnp.cn/*
+// @include           *://*.txnp.cn/*
+// 麒麟解析
+// @include           *://*.maccms.xyz/*
+// 七哥解析
+// @include           *://*.202617.xyz/*
+// fongmi 解析
+// @include           *://*.fongmi.cc/*
+// 冰豆解析（bd.jx.cn 外层壳 → jiexi.bot.cd 内层 DPlayer）
+// @include           *://*.jx.cn/*
+// @include           *://*.bot.cd/*
+// HLS 解析
+// @include           *://*.hls.one/*
+// Player-JY
+// @include           *://*.playerjy.com/*
+// 其它解析站兜底：jx 前缀域名（新增解析源若不在上面，补一条即可）
+// @include           *://jx.*/*
 // @require           https://cdn.jsdmirror.com/npm/jquery@3.7.1/dist/jquery.min.js
 // @connect           wsyzy.cc
 // @connect           api.wsyzy.net
@@ -2045,6 +2066,423 @@ const superVip = (function () {
 
 })();
 
+// 清屏截图（v3.2.9.8）：所有解析播放器页通用 —— 控制栏加「截图」按钮 / 快捷键 S，
+// 直接从 video 元素导出原始分辨率 PNG，不含弹幕、字幕、控件与鼠标指针。
+// 框架无关：ArtPlayer / DPlayer / video.js / XGPlayer 插入各自控制栏；
+// 其它未知播放器退化为视频右下角悬浮按钮，只要有 <video> 就能截图。
+
+// 解析播放器页判定：这些域名本身就是播放器页（脚本只需装截图功能，不跑视频站主流程）
+const PARSER_HOST_PATTERNS = [
+    /(^|\.)txnp\.cn$/i,          // TXNQ / 弹幕播放器（bfq.txnp.cn → art.txnp.cn）
+    /(^|\.)maccms\.xyz$/i,       // 麒麟解析
+    /(^|\.)202617\.xyz$/i,       // 七哥解析
+    /(^|\.)fongmi\.cc$/i,        // fongmi 解析
+    /(^|\.)jx\.cn$/i,            // 冰豆解析（外层壳）
+    /(^|\.)bot\.cd$/i,           // 冰豆解析（内层 DPlayer）
+    /(^|\.)hls\.one$/i,          // HLS 解析
+    /(^|\.)playerjy\.com$/i,     // Player-JY
+    /^jx\./i,                    // 其它 jx.* 解析站
+    /(^|\.)wsyzy\.vip$/i         // 无损云播放器页
+];
+
+// 已知视频站：这些站点永远走主流程，绝不能被判成解析播放器页
+const VIDEO_SITE_PATTERNS = [
+    /(^|\.)qq\.com$/i, /(^|\.)iqiyi\.com$/i, /(^|\.)iq\.com$/i, /(^|\.)youku\.com$/i,
+    /(^|\.)mgtv\.com$/i, /(^|\.)tudou\.com$/i, /(^|\.)sohu\.com$/i, /(^|\.)bilibili\.com$/i,
+    /(^|\.)pptv\.com$/i, /(^|\.)wasu\.cn$/i, /(^|\.)le\.com$/i, /(^|\.)acfun\.cn$/i,
+    /(^|\.)1905\.com$/i
+];
+
+function isParserPage() {
+    const host = location.hostname || '';
+    // 视频站优先排除，避免任何兜底规则误伤主流程
+    if (VIDEO_SITE_PATTERNS.some(re => re.test(host))) return false;
+    if (PARSER_HOST_PATTERNS.some(re => re.test(host))) return true;
+    // 兜底：未知解析站 —— 页面几乎是裸播放器（正文极少 + 视频占据视口主要区域）
+    const v = document.querySelector('video');
+    if (!v) return false;
+    const hasSiteShell = !!document.querySelector(
+        '#mod_player, #player-container, .container-player, .mod_player, #player, #playerWrap, .bpx-player-container'
+    );
+    if (hasSiteShell) return false;
+    const text = (document.body && document.body.innerText || '').trim();
+    if (text.length >= 120) return false;
+    const r = v.getBoundingClientRect();
+    const vp = Math.max(1, (window.innerWidth || 1) * (window.innerHeight || 1));
+    return r.width * r.height >= vp * 0.5; // 视频至少占视口一半
+}
+
+function startPlayerShot() {
+    const HOST_KEY = '__wsyzyShotCtl';
+    const BTN_SEL = '.wsyzy-shot-node';
+    const TOAST_SEL = '.wsyzy-shot-toast';
+    const HOTKEY = 's';
+    const REINSTALL_DELAY = 400;
+
+    // 播放器适配表：按顺序匹配，先命中者生效
+    const ADAPTERS = [
+        {
+            name: 'ArtPlayer',
+            root: () => document.querySelector('.art-video-player'),
+            bar: () => document.querySelector('.art-controls-right'),
+            anchor: bar => bar.querySelector('.art-control-fullscreen'),
+            cls: 'art-control art-control-custom-shot'
+        },
+        {
+            name: 'DPlayer',
+            root: () => document.querySelector('.dplayer'),
+            bar: () => document.querySelector('.dplayer-icons-right'),
+            anchor: bar => bar.querySelector('.dplayer-full-icon'),
+            cls: 'dplayer-icon wsyzy-shot-dp'
+        },
+        {
+            name: 'video.js',
+            root: () => document.querySelector('.video-js'),
+            bar: () => document.querySelector('.vjs-control-bar'),
+            anchor: bar => bar.querySelector('.vjs-fullscreen-control'),
+            cls: 'vjs-control vjs-button wsyzy-shot-vjs'
+        },
+        {
+            name: 'XGPlayer',
+            root: () => document.querySelector('.xgplayer'),
+            bar: () => document.querySelector('.xgplayer-controls'),
+            anchor: bar => bar.querySelector('.xgplayer-fullscreen'),
+            cls: 'xgplayer-control wsyzy-shot-xg'
+        }
+    ];
+
+    /* 选出当前页面可用的播放器与控制栏；返回 null 表示用悬浮按钮兜底 */
+    function pickAdapter() {
+        for (const a of ADAPTERS) {
+            const root = a.root();
+            if (!root || !root.querySelector('video')) continue;
+            const bar = a.bar();
+            if (!bar) continue;
+            return { adapter: a, root, bar };
+        }
+        return null;
+    }
+
+    /* 安全插入：锚点可能不是 bar 的直接子级（如 DPlayer 的 .dplayer-full-icon 嵌在
+       .dplayer-full 内），直接 bar.insertBefore(btn, anchor) 会抛 NotFoundError，
+       因此始终相对锚点的真实父节点插入。 */
+    function placeButton(bar, btn, anchor) {
+        if (anchor && anchor.parentNode) {
+            try {
+                anchor.parentNode.insertBefore(btn, anchor);
+                return;
+            } catch (e) { /* 落到下面的兜底 */ }
+        }
+        if (bar) {
+            try { bar.appendChild(btn); return; } catch (e) {}
+        }
+        (document.body || document.documentElement).appendChild(btn);
+    }
+
+    /* ---------- 小工具 ---------- */
+    function pad2(n) { return String(n).padStart(2, '0'); }
+
+    function cleanName(s) {
+        return String(s || '')
+            .replace(/[\\/:*?"<>|]/g, '_')
+            .replace(/[（）()【】\[\]「」《》<>]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 50) || 'frame';
+    }
+
+    function episodeName() {
+        const sels = ['#video-title-info', '.episode-vod-name', '.art-video-title', '[class*="episode-vod"]'];
+        for (const sel of sels) {
+            const el = document.querySelector(sel);
+            const t = el && el.textContent ? el.textContent.trim() : '';
+            if (t) return cleanName(t);
+        }
+        const generic = ['弹幕播放器', '无水印播放器'];
+        const dt = document.title && !generic.includes(document.title.trim()) ? document.title : '';
+        return cleanName(dt);
+    }
+
+    function stampOf(sec) {
+        sec = Math.max(0, Math.floor(sec || 0));
+        return pad2(Math.floor(sec / 3600)) + '-' + pad2(Math.floor(sec % 3600 / 60)) + '-' + pad2(sec % 60);
+    }
+
+    function isTyping(el) {
+        if (!el) return false;
+        if (el.isContentEditable) return true;
+        return /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+    }
+
+    /* ---------- 样式（只作用于脚本自有节点） ---------- */
+    function injectStyle() {
+        if (document.getElementById('wsyzy-shot-style')) return;
+        const st = document.createElement('style');
+        st.id = 'wsyzy-shot-style';
+        st.textContent = [
+            // 通用外观
+            '.wsyzy-shot-node{box-sizing:border-box;position:relative;cursor:pointer;',
+            'transition:opacity .2s;opacity:.78;}',
+            '.wsyzy-shot-node:hover{opacity:1;}',
+            '.wsyzy-shot-node:focus-visible{outline:1px solid #fff;outline-offset:-4px;border-radius:4px;}',
+            '.wsyzy-shot-node .wsyzy-shot-btn{font-size:14px;line-height:24px;color:#fff;',
+            'font-family:"PingFang SC","Microsoft YaHei",Roboto,Arial,sans-serif;',
+            'white-space:nowrap;user-select:none;-webkit-user-select:none;}',
+            '.wsyzy-shot-node.wsyzy-shot-busy{opacity:.45;pointer-events:none;}',
+            // ArtPlayer
+            '.art-control-custom-shot{order:100;display:flex;align-items:center;justify-content:center;',
+            'min-width:35px;height:46px;padding:0 3px;}',
+            // DPlayer
+            '.wsyzy-shot-dp{display:flex;align-items:center;justify-content:center;padding:0 6px;height:100%;}',
+            '.wsyzy-shot-dp .wsyzy-shot-btn{font-size:13px;}',
+            // video.js
+            '.wsyzy-shot-vjs{width:auto;padding:0 8px;}',
+            '.wsyzy-shot-vjs .wsyzy-shot-btn{font-size:13px;}',
+            // XGPlayer
+            '.wsyzy-shot-xg{display:flex;align-items:center;justify-content:center;padding:0 8px;height:100%;}',
+            // 兜底悬浮按钮（未知播放器）
+            '.wsyzy-shot-float{position:absolute;right:14px;bottom:74px;z-index:2147482000;',
+            'padding:6px 12px;border-radius:6px;background:rgba(0,0,0,.55);color:#fff;',
+            'font-size:13px;line-height:18px;border:1px solid rgba(255,255,255,.28);',
+            'font-family:"PingFang SC","Microsoft YaHei",Roboto,Arial,sans-serif;',
+            'user-select:none;-webkit-user-select:none;}',
+            '.wsyzy-shot-float:hover{background:rgba(0,0,0,.78);}',
+            // 轻提示
+            '.wsyzy-shot-toast{position:absolute;left:50%;bottom:74px;transform:translateX(-50%);',
+            'z-index:2147483000;padding:7px 14px;border-radius:6px;background:rgba(0,0,0,.8);',
+            'color:#fff;font-size:13px;line-height:18px;pointer-events:none;opacity:0;',
+            'transition:opacity .18s;white-space:nowrap;',
+            'font-family:"PingFang SC","Microsoft YaHei",Roboto,Arial,sans-serif;}',
+            '.wsyzy-shot-toast.wsyzy-shot-show{opacity:1;}'
+        ].join('');
+        (document.head || document.documentElement).appendChild(st);
+    }
+
+    /* ---------- 清理所有历史实例（含旧版本残留） ---------- */
+    function purgeAll(w) {
+        try {
+            const cur = w[HOST_KEY];
+            if (cur && typeof cur.destroy === 'function') cur.destroy();
+        } catch (e) {}
+        document.querySelectorAll(BTN_SEL + ',[data-wsyzy-shot]').forEach(n => n.remove());
+        document.querySelectorAll(TOAST_SEL).forEach(n => n.remove());
+    }
+
+    /* ---------- 主安装 ---------- */
+    function install() {
+        const w = window;
+        // 只要页面上存在 video 就可以工作：解码状态不影响按钮挂载，
+        // 真正截图时再校验 videoWidth（未解码会给出提示）。
+        const videos = Array.from(document.querySelectorAll('video'));
+        if (!videos.length) return false;
+        const anyVideo = videos.find(v => v.videoWidth > 0 || v.readyState > 0) || videos[0];
+
+        const picked = pickAdapter();
+        const bar = picked ? picked.bar : null;
+        const root = picked ? picked.root : null;
+
+        // 已就绪：按钮唯一且挂在播放器控制栏内（锚点可能嵌在子容器，故用 contains 判断）
+        const existing = document.querySelectorAll(BTN_SEL);
+        if (existing.length === 1) {
+            const node = existing[0];
+            const inPlace = bar ? bar.contains(node)
+                : (root ? root.contains(node) : node.parentNode === document.body);
+            if (inPlace) return true;
+        }
+
+        purgeAll(w);
+        injectStyle();
+
+        const ctl = { adapter: picked ? picked.adapter.name : 'float', busy: false };
+
+        // 动态取当前 video：播放器重建/换源后仍能捕获最新画面
+        ctl.getVideo = () => {
+            const scopes = [picked && picked.root, document].filter(Boolean);
+            for (const scope of scopes) {
+                const v = scope.querySelector('video');
+                if (v && (v.videoWidth > 0 || v.readyState > 0)) return v;
+            }
+            return document.querySelector('video');
+        };
+
+        /* 按钮 */
+        const btn = document.createElement('div');
+        btn.className = 'wsyzy-shot-node ' + (picked ? picked.adapter.cls : 'wsyzy-shot-float');
+        btn.setAttribute('data-wsyzy-shot', '1');
+        btn.setAttribute('role', 'button');
+        btn.setAttribute('tabindex', '0');
+        btn.setAttribute('aria-label', '清屏截图：导出当前画面原画（快捷键 S）');
+        btn.title = '清屏截图：导出当前画面原始分辨率 PNG（不含弹幕/字幕/控件）';
+        const label = document.createElement('span');
+        label.className = 'wsyzy-shot-btn';
+        label.textContent = '截图';
+        btn.appendChild(label);
+
+        if (picked) {
+            const anchor = picked.adapter.anchor(bar);
+            placeButton(bar, btn, anchor);
+        } else {
+            // 兜底：贴在 video 所在容器右下角
+            const host = anyVideo.parentElement || document.body;
+            if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
+            host.appendChild(btn);
+        }
+
+        /* 点击：阻断播放器自身的暂停/全屏等行为 */
+        ['pointerdown', 'mousedown', 'touchstart', 'dblclick'].forEach(t => {
+            btn.addEventListener(t, ev => ev.stopPropagation(), true);
+        });
+        btn.addEventListener('click', ev => {
+            ev.preventDefault(); ev.stopPropagation(); ev.stopImmediatePropagation();
+            ctl.capture('button');
+        }, true);
+        btn.addEventListener('keydown', ev => {
+            if (ev.key === 'Enter' || ev.key === ' ') {
+                ev.preventDefault();
+                ctl.capture('keyboard');
+            }
+        });
+
+        /* 轻提示 */
+        ctl.toast = function (msg, ms) {
+            const host = (picked && document.contains(picked.root)) ? picked.root
+                : ((ctl.getVideo() || {}).parentElement || document.body);
+            if (!ctl.toastEl || !document.contains(ctl.toastEl) || ctl.toastEl.parentNode !== host) {
+                if (ctl.toastEl) ctl.toastEl.remove();
+                ctl.toastEl = document.createElement('div');
+                ctl.toastEl.className = TOAST_SEL.slice(1);
+                if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
+                host.appendChild(ctl.toastEl);
+            }
+            ctl.toastEl.textContent = msg;
+            ctl.toastEl.classList.add('wsyzy-shot-show');
+            clearTimeout(ctl.toastTimer);
+            ctl.toastTimer = setTimeout(() => {
+                if (ctl.toastEl) ctl.toastEl.classList.remove('wsyzy-shot-show');
+            }, ms || 1900);
+        };
+
+        /* 截图核心：直接取 video 解码帧，绕开一切 HTML 遮挡 */
+        ctl.capture = function (source) {
+            if (ctl.busy) return;
+            const video = ctl.getVideo();
+            if (!video) { ctl.toast('未找到视频画面'); return; }
+            const vw = video.videoWidth, vh = video.videoHeight;
+            if (!vw || !vh) { ctl.toast('画面还没解码出来，稍后再试'); return; }
+            ctl.busy = true;
+            btn.classList.add('wsyzy-shot-busy');
+            try {
+                const cv = document.createElement('canvas');
+                cv.width = vw; cv.height = vh;
+                const ctx = cv.getContext('2d', { alpha: false });
+                ctx.drawImage(video, 0, 0, vw, vh);
+                const fname = episodeName() + '_' + stampOf(video.currentTime) + '_' + vw + 'x' + vh + '.png';
+                cv.toBlob(blob => {
+                    btn.classList.remove('wsyzy-shot-busy');
+                    ctl.busy = false;
+                    if (!blob) { ctl.toast('截图失败：图片编码失败'); return; }
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = fname;
+                    a.rel = 'noopener';
+                    a.style.display = 'none';
+                    document.body.appendChild(a);
+                    a.click();
+                    setTimeout(() => { a.remove(); }, 1000);
+                    setTimeout(() => { URL.revokeObjectURL(url); }, 60000);
+                    ctl.toast('已保存 ' + vw + '×' + vh + ' 无遮挡截图');
+                    w[HOST_KEY + 'Last'] = { file: fname, bytes: blob.size, w: vw, h: vh, at: video.currentTime, source };
+                }, 'image/png');
+            } catch (e) {
+                btn.classList.remove('wsyzy-shot-busy');
+                ctl.busy = false;
+                ctl.toast('截图失败：' + String(e && e.message || e).slice(0, 40) + '（可能被跨域保护限制）');
+            }
+        };
+
+        /* 快捷键 S（输入框内不触发，避免和弹幕输入冲突） */
+        ctl.onKey = function (ev) {
+            if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+            if (String(ev.key).toLowerCase() !== HOTKEY) return;
+            if (isTyping(ev.target)) return;
+            if (!document.querySelector('video')) return;
+            // window 捕获阶段先于播放器自身的按键处理，避免 S 同时触发其它功能
+            ev.preventDefault();
+            ev.stopPropagation();
+            ctl.capture('hotkey');
+        };
+        window.addEventListener('keydown', ctl.onKey, true);
+
+        /* 播放器重绘时自愈：按钮被移除或重复则归位 */
+        ctl.onMutate = function () {
+            if (ctl.raf) return;
+            ctl.raf = requestAnimationFrame(() => {
+                ctl.raf = 0;
+                const nodes = document.querySelectorAll(BTN_SEL);
+                if (nodes.length > 1) {
+                    for (let i = 1; i < nodes.length; i++) nodes[i].remove();
+                }
+                const self = document.querySelector(BTN_SEL);
+                if (!self) return;
+                // 目标容器：适配器控制栏 > video 容器 > body
+                const cur = pickAdapter();
+                let target = cur ? cur.bar : null;
+                if (!target) {
+                    const v = ctl.getVideo();
+                    target = (v && v.parentElement) || document.body;
+                }
+                // 已挂在控制栏内（含锚点子容器）就不动它
+                if (target && target.contains(self)) return;
+                const anchor = cur ? cur.adapter.anchor(target) : null;
+                placeButton(target, self, anchor);
+            });
+        };
+        ctl.mo = new MutationObserver(ctl.onMutate);
+        try { ctl.mo.observe(document.body, { childList: true, subtree: true }); } catch (e) {}
+
+        ctl.destroy = function () {
+            window.removeEventListener('keydown', ctl.onKey, true);
+            if (ctl.mo) { try { ctl.mo.disconnect(); } catch (e) {} ctl.mo = null; }
+            btn.remove();
+            if (ctl.toastEl) ctl.toastEl.remove();
+            clearTimeout(ctl.toastTimer);
+            if (w[HOST_KEY] === ctl) delete w[HOST_KEY];
+        };
+
+        ctl.version = '1.0.0';
+        w[HOST_KEY] = ctl;
+        return true;
+    }
+
+    /* ---------- 启动与延时兜底 ---------- */
+    let bootTimer = null;
+    function boot() {
+        if (bootTimer || install()) return;
+        let tries = 0;
+        bootTimer = setInterval(() => {
+            tries++;
+            if (install() || tries > 60) {
+                clearInterval(bootTimer);
+                bootTimer = null;
+            }
+        }, 500);
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', () => setTimeout(boot, REINSTALL_DELAY), { once: true });
+    } else {
+        setTimeout(boot, REINSTALL_DELAY);
+    }
+
+    /* 播放器实例重建（换集/切线路）后重新挂载 */
+    let routeKey = location.href;
+    setInterval(() => {
+        if (location.href !== routeKey) { routeKey = location.href; setTimeout(boot, REINSTALL_DELAY); }
+        else if (!document.querySelector(BTN_SEL)) boot();
+    }, 2000);
+}
+
 (function () {
     // 自动连播（v3.2.9.7）：无损云播放器页（wsyzy.vip/m3u8）走独立分支 ——
     // 持续定位页内 video（含同源子 iframe），ended 时 postMessage 通知父页面切集。
@@ -2085,5 +2523,14 @@ const superVip = (function () {
         }, 1000);
         return;
     }
+
+    // 清屏截图（v3.2.9.8）：所有解析播放器页走独立分支 ——
+    // 只安装截图按钮 / 快捷键 S，不进入视频站主流程。
+    // 判定：命中解析域名，或页面上根本没有视频站容器（纯播放器页）。
+    if (isParserPage()) {
+        startPlayerShot();
+        return;
+    }
+
     superVip.start();
 })();
