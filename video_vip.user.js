@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name              全网VIP视频免费解析去广告【最新3.2】
 // @namespace         video_vip
-// @version           3.2.9.9
+// @version           3.2.9.10
 // @description       全网VIP视频免费破解去广告，支持爱奇艺、腾讯、优酷、芒果、哔哩哔哩等主流视频网站VIP视频解析，适配桌面端和移动端【脚本长期维护更新，完全免费，无广告，仅限学习交流！】
 // @license           GPL-3.0 License
 // @icon              https://cdn.jsdmirror.com/gh/88lin/picx-images-hosting@master/favicon.67xwxgc03y.svg
@@ -53,15 +53,16 @@
 // @include           *://*.maccms.xyz/*
 // 七哥解析
 // @include           *://*.202617.xyz/*
-// fongmi 解析
-// @include           *://*.fongmi.cc/*
+// 臻享解析（aibox）
+// @include           *://aibox.eu.org/*
+// LX解析
+// @include           *://*.lxyy.club/*
+// 789解析（外层壳 → api-api.789jiexi.net 内层 ArtPlayer）
+// @include           *://*.789jiexi.com/*
+// @include           *://*.789jiexi.net/*
 // 冰豆解析（bd.jx.cn 外层壳 → jiexi.bot.cd 内层 DPlayer）
 // @include           *://*.jx.cn/*
 // @include           *://*.bot.cd/*
-// HLS 解析
-// @include           *://*.hls.one/*
-// Player-JY
-// @include           *://*.playerjy.com/*
 // 其它解析站兜底：jx 前缀域名（新增解析源若不在上面，补一条即可）
 // @include           *://jx.*/*
 // @require           https://cdn.jsdmirror.com/npm/jquery@3.7.1/dist/jquery.min.js
@@ -70,6 +71,10 @@
 // @connect           free.maccms.xyz
 // @connect           bfq.txnp.cn
 // @connect           jx.202617.xyz
+// @connect           aibox.eu.org
+// @connect           jx.lxyy.club
+// @connect           jiexi.789jiexi.com
+// @connect           api-api.789jiexi.net
 // @connect           json.fongmi.cc
 // @connect           bd.jx.cn
 // @connect           jx.hls.one
@@ -278,13 +283,13 @@ const superVip = (function () {
         fullscreenCleanupBound: false,
         videoParseList: [
             {"name": "无损云解析", "type": "1", "wsyzy": true},
-            {"name": "麒麟解析", "type": "1,3", "url": "https://free.maccms.xyz/?url="},
-            {"name": "TXNQ解析", "type": "1,3", "url": "https://bfq.txnp.cn/player?url="},
+            {"name": "臻享解析", "type": "1,3", "url": "https://aibox.eu.org/?url="},
+            {"name": "LX解析", "type": "1,3", "url": "https://jx.lxyy.club/index.php?url="},
             {"name": "七哥解析", "type": "1,3", "url": "https://jx.202617.xyz/tv.php?url="},
-            {"name": "fongmi解析", "type": "1,3", "url": "https://json.fongmi.cc/web?url="},
+            {"name": "TXNQ解析", "type": "1,3", "url": "https://bfq.txnp.cn/player?url="},
+            {"name": "789解析", "type": "1,3", "url": "https://jiexi.789jiexi.com/?url="},
             {"name": "冰豆解析", "type": "1,3", "url": "https://bd.jx.cn/?url="},
-                        {"name": "HLS解析", "type": "1,3", "url": "https://jx.hls.one/?url="},
-            {"name": "Player-JY", "type": "1,3", "url": "https://jx.playerjy.com/?url="},
+            {"name": "麒麟解析", "type": "1,3", "url": "https://free.maccms.xyz/?url="},
         ],
         playerContainers: [
             {
