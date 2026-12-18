@@ -2175,6 +2175,20 @@ const superVip = (function () {
                 }
                 GM_setValue(migKey, true);
             }
+            // 一次性索引迁移 v2（v3.2.9.10）：解析源列表对齐上游 3.2.11 ——
+            // 移除已失效的 fongmi/HLS/Player-JY，新增 臻享/LX/789。
+            // 旧列表: 0无损云 1麒麟 2TXNQ 3七哥 4fongmi 5冰豆 6HLS 7Player-JY
+            // 新列表: 0无损云 1臻享 2LX 3七哥 4TXNQ 5 789 6冰豆 7麒麟
+            // 已删除的源（4/6/7）回落到无损云（0）。
+            const migKey2 = 'wsyzy_idx_migrated_v2_' + window.location.host;
+            if (!GM_getValue(migKey2, false)) {
+                const val = GM_getValue(_CONFIG_.autoPlayerVal, null);
+                if (typeof val === 'number' && val >= 0) {
+                    const OLD_TO_NEW = { 0: 0, 1: 7, 2: 4, 3: 3, 4: 0, 5: 6, 6: 0, 7: 0 };
+                    GM_setValue(_CONFIG_.autoPlayerVal, OLD_TO_NEW[val] != null ? OLD_TO_NEW[val] : 0);
+                }
+                GM_setValue(migKey2, true);
+            }
             let mallCase = 'Default';
             let playerNode = _CONFIG_.playerContainers.filter(value => value.host === window.location.host);
             if (playerNode === null || playerNode.length <= 0) {
@@ -2203,6 +2217,9 @@ const PARSER_HOST_PATTERNS = [
     /(^|\.)txnp\.cn$/i,          // TXNQ / 弹幕播放器（bfq.txnp.cn → art.txnp.cn）
     /(^|\.)maccms\.xyz$/i,       // 麒麟解析
     /(^|\.)202617\.xyz$/i,       // 七哥解析
+    /(^|\.)aibox\.eu\.org$/i,    // 臻享解析
+    /(^|\.)lxyy\.club$/i,        // LX解析
+    /(^|\.)789jiexi\.(com|net)$/i, // 789解析（外层壳 + 内层 ArtPlayer）
     /(^|\.)fongmi\.cc$/i,        // fongmi 解析
     /(^|\.)jx\.cn$/i,            // 冰豆解析（外层壳）
     /(^|\.)bot\.cd$/i,           // 冰豆解析（内层 DPlayer）
